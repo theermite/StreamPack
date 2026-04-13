@@ -39,17 +39,17 @@ abstract class SrtBitrateRegulator(
     onVideoTargetBitrateChange,
     onAudioTargetBitrateChange
 ) {
-    override fun update(stats: Any, currentVideoBitrate: Int, currentAudioBitrate: Int) =
-        update(stats as Stats, currentVideoBitrate, currentAudioBitrate)
+    override fun update(metrics: Any, currentVideoBitrate: Int, currentAudioBitrate: Int) =
+        update(metrics as Stats, currentVideoBitrate, currentAudioBitrate)
 
     /**
-     * Call regularly to get new SRT stats
+     * Call regularly to get new SRT metrics
      *
-     * @param stats SRT transmission stats
+     * @param metrics SRT transmission metrics
      * @param currentVideoBitrate current video bitrate target in bits/s.
      * @param currentAudioBitrate current audio bitrate target in bits/s.
      */
-    abstract fun update(stats: Stats, currentVideoBitrate: Int, currentAudioBitrate: Int)
+    abstract fun update(metrics: Stats, currentVideoBitrate: Int, currentAudioBitrate: Int)
 
     /**
      * Factory interface you must use to create a [SrtBitrateRegulator] object.
