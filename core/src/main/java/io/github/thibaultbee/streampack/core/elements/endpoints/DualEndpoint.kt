@@ -44,6 +44,14 @@ open class DualEndpoint(
     listOf(secondEndpoint, mainEndpoint),
     coroutineDispatcher
 ) {
+    // The streamer's connection state and metrics are those of the MAIN endpoint (the live
+    // stream). Otherwise "any endpoint open" stays true while only the local file is open,
+    // which hides a dropped live connection, and metrics would throw.
+    override val isOpenFlow = mainEndpoint.isOpenFlow
+
+    override val metrics: Any
+        get() = mainEndpoint.metrics
+
     /**
      * Opens the [mainEndpoint].
      *
