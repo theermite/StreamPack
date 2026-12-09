@@ -60,7 +60,10 @@ sealed class FlvEndpoint(
     private val flvTagBuilder = FlvTagBuilder(flvTagChannel)
     private var flvMuxer: FLVMuxer? = null
 
-    private var startUpTimestamp = INVALID_TIMESTAMP
+    // Per-stream start-up timestamps — see RtmpEndpoint for rationale.
+    // Audio and video pipelines start with different latencies; a single
+    // global ref would drop early frames from the slower-locking track.
+    private val startUpTimestamps = mutableMapOf<Int, Long>()
     private val timestampMutex = Mutex()
 
     override val metrics: Any
@@ -105,13 +108,11 @@ sealed class FlvEndpoint(
         }
     }
 
-    private suspend fun getStartUpTimestamp(ptsInUs: Long): Long = timestampMutex.withLock {
-        // FLV timestamps start at 0
-        if (startUpTimestamp == INVALID_TIMESTAMP) {
-            startUpTimestamp = ptsInUs
+    private suspend fun getStartUpTimestamp(streamPid: Int, ptsInUs: Long): Long =
+        timestampMutex.withLock {
+            // FLV timestamps start at 0, per stream.
+            startUpTimestamps.getOrPut(streamPid) { ptsInUs }
         }
-        startUpTimestamp
-    }
 
     private suspend fun write(flvTag: FLVTag) {
         safeMuxer { flvMuxer ->
@@ -129,7 +130,7 @@ sealed class FlvEndpoint(
         closeableFrame: FrameWithCloseable, streamPid: Int
     ) {
         val frame = closeableFrame.frame
-        val startUpTimestamp = getStartUpTimestamp(frame.ptsInUs)
+        val startUpTimestamp = getStartUpTimestamp(streamPid, frame.ptsInUs)
         val ts = (frame.ptsInUs - startUpTimestamp) / 1000
         flvTagBuilder.write(closeableFrame, ts.toInt(), streamPid)
     }
@@ -161,7 +162,7 @@ sealed class FlvEndpoint(
         } finally {
             flvTagBuilder.clearStreams()
             timestampMutex.withLock {
-                startUpTimestamp = INVALID_TIMESTAMP
+                startUpTimestamps.clear()
             }
         }
     }
@@ -183,8 +184,6 @@ sealed class FlvEndpoint(
 
     companion object {
         private const val TAG = "FlvEndpoint"
-
-        private const val INVALID_TIMESTAMP = -1L
     }
 }
 

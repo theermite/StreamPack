@@ -42,6 +42,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,8 +62,14 @@ class RtmpEndpoint internal constructor(
     private val coroutineScope = CoroutineScope(SupervisorJob() + defaultDispatcher)
     private val mutex = Mutex()
 
+    // Frames discarded because the network could not keep up (queue overflow). Read by the
+    // app as a congestion signal for adaptive bitrate — see [RtmpMetrics].
+    private val droppedFrames = AtomicLong(0)
+
     private val flvTagChannel = ChannelWithCloseableData<FLVTag>(
-        10 /* Arbitrary buffer size. TODO: add a parameter to set it */, BufferOverflow.DROP_OLDEST
+        10 /* Arbitrary buffer size. TODO: add a parameter to set it */,
+        BufferOverflow.DROP_OLDEST,
+        onDropped = { droppedFrames.incrementAndGet() }
     )
     private val flvTagBuilder = FlvTagBuilder(flvTagChannel)
 
@@ -71,11 +78,18 @@ class RtmpEndpoint internal constructor(
     private var rtmpClient: RtmpClient? = null
 
 
-    private var startUpTimestamp = INVALID_TIMESTAMP
+    // Per-stream start-up timestamps. Audio (pid 0) and video (pid 1) are
+    // captured by independent pipelines with different startup latencies
+    // (notably AudioRecord / AudioPlaybackCapture ~600-900 ms on ColorOS).
+    // A single global reference would lock in the LATE-arriving track's pts
+    // and turn every earlier-captured frame into ts < 0 — which FlvTagBuilder
+    // drops, including the first I-frame. Keep one reference per stream so
+    // each track starts at ts=0 independently (FLV/RTMP muxer expects this).
+    private val startUpTimestamps = mutableMapOf<Int, Long>()
     private val timestampMutex = Mutex()
 
     override val metrics: Any
-        get() = TODO("Not yet implemented")
+        get() = RtmpMetrics(droppedFrames = droppedFrames.get())
 
     private val _isOpenFlow = MutableStateFlow(false)
     override val isOpenFlow = _isOpenFlow.asStateFlow()
@@ -137,13 +151,11 @@ class RtmpEndpoint internal constructor(
         }
     }
 
-    private suspend fun getStartUpTimestamp(ptsInUs: Long): Long = timestampMutex.withLock {
-        // FLV timestamps start at 0
-        if (startUpTimestamp == INVALID_TIMESTAMP) {
-            startUpTimestamp = ptsInUs
+    private suspend fun getStartUpTimestamp(streamPid: Int, ptsInUs: Long): Long =
+        timestampMutex.withLock {
+            // FLV timestamps start at 0, per stream.
+            startUpTimestamps.getOrPut(streamPid) { ptsInUs }
         }
-        startUpTimestamp
-    }
 
     private suspend fun write(flvTag: FLVTag) {
         try {
@@ -167,7 +179,7 @@ class RtmpEndpoint internal constructor(
         closeableFrame: FrameWithCloseable, streamPid: Int
     ) {
         val frame = closeableFrame.frame
-        val startUpTimestamp = getStartUpTimestamp(frame.ptsInUs)
+        val startUpTimestamp = getStartUpTimestamp(streamPid, frame.ptsInUs)
         val ts = (frame.ptsInUs - startUpTimestamp) / 1000
         flvTagBuilder.write(closeableFrame, ts.toInt(), streamPid)
     }
@@ -203,7 +215,7 @@ class RtmpEndpoint internal constructor(
         } finally {
             flvTagBuilder.clearStreams()
             timestampMutex.withLock {
-                startUpTimestamp = INVALID_TIMESTAMP
+                startUpTimestamps.clear()
             }
         }
     }
@@ -226,8 +238,6 @@ class RtmpEndpoint internal constructor(
     companion object {
         private const val TAG = "RtmpEndpoint"
 
-        private const val INVALID_TIMESTAMP = -1L
-
         init {
             System.setProperty("kotlinx.io.pool.size.bytes", "4194304") // 4MB
         }
@@ -242,3 +252,9 @@ class RtmpEndpointFactory : IEndpointInternal.Factory {
         context: Context, dispatcherProvider: IDispatcherProvider
     ): IEndpointInternal = RtmpEndpoint(dispatcherProvider.default, dispatcherProvider.io)
 }
+
+/**
+ * RTMP has no round-trip or loss statistics, so the only honest congestion signal is the number of
+ * frames dropped locally when the send queue overflowed.
+ */
+data class RtmpMetrics(val droppedFrames: Long)
