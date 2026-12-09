@@ -31,13 +31,20 @@ import java.io.Closeable
  * @param T The type of data to be sent and received.
  * @param capacity The capacity of the channel.
  * @param onBufferOverflow The behavior when the buffer overflows.
+ * @param onDropped Called each time an element is discarded without being received (buffer
+ * overflow with a DROP_* policy, or channel cancelled). Lets an endpoint count dropped frames
+ * as a congestion signal. Defaults to no-op.
  */
 class ChannelWithCloseableData<T>(
     capacity: Int = RENDEZVOUS,
-    onBufferOverflow: BufferOverflow = BufferOverflow.SUSPEND
+    onBufferOverflow: BufferOverflow = BufferOverflow.SUSPEND,
+    onDropped: (() -> Unit)? = null
 ) : ReceiveChannel<ChannelWithCloseableData.CloseableData<T>> {
     private val channel =
-        Channel<CloseableData<T>>(capacity, onBufferOverflow, onUndeliveredElement = { it.close() })
+        Channel<CloseableData<T>>(capacity, onBufferOverflow, onUndeliveredElement = {
+            onDropped?.invoke()
+            it.close()
+        })
 
     /**
      * Sends data along with a close action to the channel.
